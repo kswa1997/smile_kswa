@@ -798,13 +798,14 @@ function AccountMergeAdmin({ data, loading, previewMerge, mergeMembers }) {
 }
 
 function MembersAdmin({ data, isAdmin, toggleSubAdmin, forceWithdraw }) {
+  const members = [...data.members].sort((a, b) => String(a.name || "").trim().localeCompare(String(b.name || "").trim(), "ko"));
   const subCount = data.members.filter(isSubAdminMember).length;
   return (
     <section className="panel">
       <h2><Users size={19} /> 회원 관리</h2>
       <div className="notice">부관리자는 최대 4명까지 지정할 수 있습니다. 현재 {subCount}/4명</div>
       <div className="cards">
-        {data.members.map((member) => {
+        {members.map((member) => {
           const summary = mileageSummary(member.id, data.mileageRecords);
           return (
             <article className="post member-row" key={member.id}>
