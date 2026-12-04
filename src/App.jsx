@@ -19,6 +19,7 @@ import {
   User,
   UserPlus,
   Users,
+  Mail,
 } from "lucide-react";
 import "./styles.css";
 
@@ -84,7 +85,7 @@ function App() {
     try {
       const result = await appRequest(action, input);
       applyResult(result);
-      if (success || result.message) setMessage(success || result.message);
+      if (success || result.message || result.mailNotice) setMessage([success || result.message, result.mailNotice].filter(Boolean).join(' '));
       return result;
     } catch (err) {
       if (err.status === 401 && action !== 'login') clearSession();
@@ -102,6 +103,9 @@ function App() {
   const toggleSubAdmin = (member) => run('toggleSubAdmin', { id: member.id });
   const previewMerge = (input) => run('previewMerge', input, '', true);
   const mergeMembers = (input) => run('mergeMembers', input, '계정과 마일리지 기록을 통합했습니다. 통합 이력에서 원본을 확인할 수 있습니다.', true);
+  const saveMailSettings = (input) => run('saveMailSettings', input, '메일 수신 설정을 저장했습니다.', true);
+  const sendWorkbookMail = () => run('sendWorkbook', {}, '', true);
+  const retryWorkbookMail = (input) => run('retryWorkbookMail', input, '', true);
   async function forceWithdraw(member) {
     if (window.confirm(`${member.name}님을 강제 탈퇴 처리할까요?`)) return run('forceWithdraw', { id: member.id });
   }
@@ -179,6 +183,9 @@ function App() {
           forceWithdraw={forceWithdraw}
           previewMerge={previewMerge}
           mergeMembers={mergeMembers}
+          saveMailSettings={saveMailSettings}
+          sendWorkbookMail={sendWorkbookMail}
+          retryWorkbookMail={retryWorkbookMail}
           saveMileage={saveMileage}
           deleteMileage={deleteMileage}
           approveUsageRequest={approveUsageRequest}
@@ -549,6 +556,7 @@ function AdminPage(props) {
         <button className={tab === "mileage" ? "active" : ""} type="button" onClick={() => setTab("mileage")}>마일리지</button>
         <button className={tab === "members" ? "active" : ""} type="button" onClick={() => setTab("members")}>회원</button>
         {isAdmin && <button className={tab === "merge" ? "active" : ""} type="button" onClick={() => setTab("merge")}>계정 통합·이력</button>}
+        {isAdmin && <button className={tab === "mail" ? "active" : ""} type="button" onClick={() => setTab("mail")}><Mail size={16} /> 엑셀 메일</button>}
         {isAdmin && <button className={tab === "signup" ? "active" : ""} type="button" onClick={() => setTab("signup")}>가입 승인<CountBadge count={pendingSignupCount} /></button>}
         <button className={tab === "usage" ? "active" : ""} type="button" onClick={() => setTab("usage")}>사용 요청<CountBadge count={pendingUsageCount} /></button>
         <button className={tab === "pw" ? "active" : ""} type="button" onClick={() => setTab("pw")}>비번 요청<CountBadge count={pendingPwCount} /></button>
@@ -558,6 +566,7 @@ function AdminPage(props) {
       {tab === "mileage" && <MileageAdmin {...props} />}
       {tab === "members" && <MembersAdmin {...props} />}
       {tab === "merge" && isAdmin && <AccountMergeAdmin {...props} />}
+      {tab === "mail" && isAdmin && <WorkbookMailAdmin {...props} />}
       {tab === "signup" && isAdmin && <SignupAdmin {...props} />}
       {tab === "usage" && <UsageRequestsAdmin {...props} />}
       {tab === "pw" && <PwAdmin {...props} />}
@@ -651,6 +660,56 @@ function MileageAdmin({ data, saveMileage, deleteMileage }) {
       </div>
     </section>
   );
+}
+
+function WorkbookMailAdmin({ data, loading, saveMailSettings, sendWorkbookMail, retryWorkbookMail, refresh }) {
+  const settings = data.mailSettings || { recipients: ['kswa1997@gmail.com'], enabled: true, configured: false };
+  const [addresses, setAddresses] = useState(() => [...settings.recipients, '', ''].slice(0, 3));
+  const [enabled, setEnabled] = useState(settings.enabled);
+  const [error, setError] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const statusText = { pending: '발송 대기', sending: '전송 중·결과 확인 필요', sent: '메일 서버 접수 완료', failed: '발송 실패', partial: '일부 주소 접수', unknown: '결과 확인 필요' };
+  async function perform(action) {
+    setError('');
+    try { await action(); } catch (err) { setError(err.message); }
+  }
+  return <div className="stack">
+    <section className="panel">
+      <h2><Mail size={19} /> 엑셀 자동 발송</h2>
+      <form className="form" onSubmit={(event) => { event.preventDefault(); perform(async () => { await saveMailSettings({ recipients: addresses, enabled }); setDirty(false); }); }}>
+        <label className="consent-check"><input type="checkbox" checked={enabled} onChange={(event) => { setEnabled(event.target.checked); setDirty(true); }} /><span>데이터 변경 후 최신 엑셀 자동 발송</span></label>
+        <p>마일리지·회원정보·가입 및 사용 요청 처리·계정 통합 변경 후 발송합니다.</p>
+        {addresses.map((address, index) => <label key={index}>관리자 수신 이메일 {index + 1}{index === 0 ? ' (필수)' : ' (선택)'}
+          <input type="email" required={index === 0} value={address} maxLength={254} autoComplete="off" onChange={(event) => { setAddresses(addresses.map((item, i) => i === index ? event.target.value : item)); setDirty(true); }} />
+        </label>)}
+        <div className="actions"><button className="primary" type="submit" disabled={loading}><Save size={16} /> 수신 설정 저장</button></div>
+      </form>
+      {!settings.configured && <div className="notice">메일 발송 연결이 아직 완료되지 않았습니다. Gmail 앱 비밀번호를 Vercel Production 환경변수 MAIL_APP_PASSWORD에 등록한 뒤 재배포해주세요.</div>}
+      <div className="actions">
+        <button type="button" disabled={loading || !settings.configured || dirty} onClick={() => perform(sendWorkbookMail)}><Mail size={16} /> 최신 엑셀 지금 발송</button>
+        <button type="button" disabled={loading} onClick={refresh}><RefreshCw size={16} /> 발송 상태 새로고침</button>
+      </div>
+      {dirty && <p>변경한 수신 주소와 자동 발송 여부를 먼저 저장해주세요.</p>}
+      {error && <div className="alert error" role="alert">{error}</div>}
+    </section>
+    <section className="panel">
+      <h2><FileSpreadsheet size={19} /> 최근 엑셀 발송 이력</h2>
+      <div className="cards">
+        {(data.mailDeliveries || []).length === 0 ? <p className="empty">발송 이력이 없습니다.</p> : data.mailDeliveries.map((job) => <article className="post" key={job.id}>
+          <strong>{job.label} · {statusText[job.status] || job.status}</strong>
+          <p>{formatDateTime(job.createdAt)} · {job.actorName} · 시도 {job.attempts}회</p>
+          {job.recipients && <p>수신: {job.recipients.join(', ')}</p>}
+          {job.filename && <p>{job.filename}</p>}
+          {job.error && <p>{job.error}</p>}
+          {['pending', 'failed', 'unknown', 'sending'].includes(job.status) && <button type="button" disabled={loading || !settings.configured || (job.status === 'sending' && Date.parse(job.startedAt) > Date.now() - 120000)} onClick={() => {
+            const uncertain = ['unknown', 'sending'].includes(job.status);
+            if (uncertain && !window.confirm('이전 메일이 도착했는지 먼저 확인해주세요. 중복 전송될 수 있습니다. 최신 엑셀을 다시 발송할까요?')) return;
+            perform(() => retryWorkbookMail({ id: job.id, confirmUncertain: uncertain }));
+          }}><Mail size={16} /> 최신 데이터로 재전송</button>}
+        </article>)}
+      </div>
+    </section>
+  </div>;
 }
 
 function AccountMergeAdmin({ data, loading, previewMerge, mergeMembers }) {

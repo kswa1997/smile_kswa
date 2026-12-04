@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { credentialVersion, digest, fail, hashPassword, redact, verifyPassword } from './security.js';
+import { enqueueMail, mailState, prepareMailRetry, saveMailSettings } from './mail.js';
 
 const collections = ['members', 'signupRequests', 'mileageRecords', 'pwRequests', 'usageRequests', 'withdrawals', 'deletionLogs', 'accountMerges'];
 const passwordRule = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d]{8}$/;
@@ -48,6 +49,7 @@ function allow(condition) { if (!condition) fail(403, '이 작업을 수행할 �
 export function snapshot(root, actor) {
   const data = Object.fromEntries(collections.map((key) => [key, rows(root, key)]));
   data.settings = {};
+  if (isAdmin(actor)) Object.assign(data, mailState(root));
   if (!canManage(actor)) {
     data.members = data.members.filter((item) => item.id === actor.id);
     for (const key of ['mileageRecords', 'usageRequests', 'pwRequests']) data[key] = data[key].filter((item) => item.memberId === actor.id);
@@ -166,6 +168,20 @@ export function bootstrapAdmin(root, input, env = process.env) {
 
 export function mutate(root, actor, action, input, env = process.env) {
   switch (action) {
+    case 'saveMailSettings': {
+      allow(isAdmin(actor));
+      saveMailSettings(root, input);
+      break;
+    }
+    case 'sendWorkbook': {
+      allow(isAdmin(actor));
+      break;
+    }
+    case 'retryWorkbookMail': {
+      allow(isAdmin(actor));
+      prepareMailRetry(root, input);
+      break;
+    }
     case 'mergeMembers': {
       const context = mergeContext(root, actor, input);
       if (!verifyPassword(text(input.password, 128), actor.credential)) fail(400, '현재 관리자 비밀번호가 일치하지 않습니다.');
@@ -314,7 +330,8 @@ export function mutate(root, actor, action, input, env = process.env) {
   // Re-read current server authority; password changes issue a fresh session.
   const record = actor.id === 'admin' ? adminRecord(root, env) : find(root, 'members', actor.id);
   const nextActor = actor.id === 'admin' ? { ...actor, credential: record } : { ...record, credential: record };
-  return { ...snapshot(root, nextActor), credential: record };
+  const mailJobId = action === 'retryWorkbookMail' ? input.id : enqueueMail(root, actor, action);
+  return { ...snapshot(root, nextActor), credential: record, mailJobId };
 }
 function audit(root, actor, kind, label, targets, reason) {
   put(root, 'deletionLogs', { id: id('deleteLog'), kind, label, count: targets.length, reason, deletedAt: now(), deletedBy: actor.name, deleterId: actor.id, deletedRecords: redact(targets).map(({ _fbKey, ...item }) => item) });

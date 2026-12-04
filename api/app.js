@@ -1,12 +1,13 @@
 import { loadDatabase, transactDatabase } from '../server/database.js';
 import { fail, readSession, signSession, validSetupToken } from '../server/security.js';
 import { bootstrapAdmin, login, mutate, principal, previewMerge, publicAction, snapshot, throttle } from '../server/service.js';
+import { deliverMail } from '../server/mail.js';
 
 const cookieName = '__Host-smile_session';
 function cookie(token = '', maxAge = 28800) {
   return `${cookieName}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
 }
-export function createHandler({ load = loadDatabase, transact = transactDatabase, env = process.env } = {}) {
+export function createHandler({ load = loadDatabase, transact = transactDatabase, env = process.env, send } = {}) {
   return async function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store, private');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -69,8 +70,16 @@ export function createHandler({ load = loadDatabase, transact = transactDatabase
         return res.status(200).json({ preview: previewMerge(root, principal(root, session, env), input) });
       }
       const result = await transact((root) => mutate(root, principal(root, session, env), action, input, env));
-      const { credential, ...payload } = result;
+      const { credential, mailJobId, ...payload } = result;
       if (['updateProfile', 'updateAdminPassword'].includes(action)) res.setHeader('Set-Cookie', cookie(signSession(session.id, credential, env.SESSION_SECRET)));
+      if (mailJobId) {
+        const delivery = await deliverMail(mailJobId, { transact, env, send });
+        payload.mailNotice = delivery.status === 'sent' ? '최신 엑셀을 관리자 메일로 발송했습니다.' : '변경 내용은 저장됐습니다. 엑셀 메일은 관리자 운영의 발송 이력에서 확인해주세요.';
+        if (payload.isAdmin && payload.data && delivery.mailSettings) {
+          payload.data.mailSettings = delivery.mailSettings;
+          payload.data.mailDeliveries = delivery.mailDeliveries;
+        }
+      }
       return res.status(200).json(payload);
     } catch (error) {
       const status = Number.isInteger(error.status) ? error.status : 500;
