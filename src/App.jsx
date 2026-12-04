@@ -26,7 +26,7 @@ const REVIEW_MILEAGE = 30000;
 const MIN_USE_MILEAGE = 100000;
 const DEFAULT_SETTINGS = {};
 const STORAGE = { historySeen: 'smile_history_seen' };
-const EMPTY_DATA = { members: [], signupRequests: [], mileageRecords: [], pwRequests: [], usageRequests: [], withdrawals: [], deletionLogs: [], settings: {} };
+const EMPTY_DATA = { members: [], signupRequests: [], mileageRecords: [], pwRequests: [], usageRequests: [], withdrawals: [], deletionLogs: [], accountMerges: [], settings: {} };
 
 async function appRequest(action, input = {}) {
   const response = await fetch('/api/app', {
@@ -100,6 +100,8 @@ function App() {
   const approveSignup = (request) => run('approveSignup', { id: request.id });
   const rejectSignup = (request) => run('rejectSignup', { id: request.id });
   const toggleSubAdmin = (member) => run('toggleSubAdmin', { id: member.id });
+  const previewMerge = (input) => run('previewMerge', input, '', true);
+  const mergeMembers = (input) => run('mergeMembers', input, '계정과 마일리지 기록을 통합했습니다. 통합 이력에서 원본을 확인할 수 있습니다.', true);
   async function forceWithdraw(member) {
     if (window.confirm(`${member.name}님을 강제 탈퇴 처리할까요?`)) return run('forceWithdraw', { id: member.id });
   }
@@ -175,6 +177,8 @@ function App() {
           rejectSignup={rejectSignup}
           toggleSubAdmin={toggleSubAdmin}
           forceWithdraw={forceWithdraw}
+          previewMerge={previewMerge}
+          mergeMembers={mergeMembers}
           saveMileage={saveMileage}
           deleteMileage={deleteMileage}
           approveUsageRequest={approveUsageRequest}
@@ -544,6 +548,7 @@ function AdminPage(props) {
       <div className="tabs">
         <button className={tab === "mileage" ? "active" : ""} type="button" onClick={() => setTab("mileage")}>마일리지</button>
         <button className={tab === "members" ? "active" : ""} type="button" onClick={() => setTab("members")}>회원</button>
+        {isAdmin && <button className={tab === "merge" ? "active" : ""} type="button" onClick={() => setTab("merge")}>계정 통합·이력</button>}
         {isAdmin && <button className={tab === "signup" ? "active" : ""} type="button" onClick={() => setTab("signup")}>가입 승인<CountBadge count={pendingSignupCount} /></button>}
         <button className={tab === "usage" ? "active" : ""} type="button" onClick={() => setTab("usage")}>사용 요청<CountBadge count={pendingUsageCount} /></button>
         <button className={tab === "pw" ? "active" : ""} type="button" onClick={() => setTab("pw")}>비번 요청<CountBadge count={pendingPwCount} /></button>
@@ -552,6 +557,7 @@ function AdminPage(props) {
       </div>
       {tab === "mileage" && <MileageAdmin {...props} />}
       {tab === "members" && <MembersAdmin {...props} />}
+      {tab === "merge" && isAdmin && <AccountMergeAdmin {...props} />}
       {tab === "signup" && isAdmin && <SignupAdmin {...props} />}
       {tab === "usage" && <UsageRequestsAdmin {...props} />}
       {tab === "pw" && <PwAdmin {...props} />}
@@ -562,8 +568,10 @@ function AdminPage(props) {
 }
 
 function MileageAdmin({ data, saveMileage, deleteMileage }) {
+  const members = [...data.members].sort((a, b) => String(a.name || "").trim().localeCompare(String(b.name || "").trim(), "ko"));
+  const records = [...data.mileageRecords].sort((a, b) => String(a.memberName || "").trim().localeCompare(String(b.memberName || "").trim(), "ko") || sortNewest(a, b));
   const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState({ memberId: data.members[0]?.id || "", type: "earn", amount: REVIEW_MILEAGE, volume: "", issue: "", paperTitle: "", note: "" });
+  const [form, setForm] = useState({ memberId: members[0]?.id || "", type: "earn", amount: REVIEW_MILEAGE, volume: "", issue: "", paperTitle: "", note: "" });
   const [formError, setFormError] = useState("");
   const selected = data.members.find((member) => member.id === form.memberId);
   const summary = selected ? mileageSummary(selected.id, data.mileageRecords) : null;
@@ -584,7 +592,7 @@ function MileageAdmin({ data, saveMileage, deleteMileage }) {
   function reset() {
     setEditing(null);
     setFormError("");
-    setForm({ memberId: data.members[0]?.id || "", type: "earn", amount: REVIEW_MILEAGE, volume: "", issue: "", paperTitle: "", note: "" });
+    setForm((previous) => ({ memberId: members[0]?.id || "", type: "earn", amount: REVIEW_MILEAGE, volume: previous.volume, issue: previous.issue, paperTitle: "", note: "" }));
   }
 
   return (
@@ -602,7 +610,7 @@ function MileageAdmin({ data, saveMileage, deleteMileage }) {
       }}>
         <div className="two">
           <select value={form.memberId} onChange={(event) => setForm({ ...form, memberId: event.target.value })}>
-            {data.members.map((member) => <option key={member.id} value={member.id}>{memberLabel(member)} · {member.affiliation} · {formatPhoneNumber(member.phone)}</option>)}
+            {members.map((member) => <option key={member.id} value={member.id}>{memberLabel(member)} · {member.affiliation} · {formatPhoneNumber(member.phone)}</option>)}
           </select>
           <select value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value, amount: event.target.value === "earn" ? REVIEW_MILEAGE : "" })}>
             <option value="earn">적립 30,000</option>
@@ -626,7 +634,7 @@ function MileageAdmin({ data, saveMileage, deleteMileage }) {
         </div>
       </form>
       <div className="cards">
-        {data.mileageRecords.length === 0 ? <p className="empty">마일리지 기록이 없습니다.</p> : data.mileageRecords.map((record) => (
+        {records.length === 0 ? <p className="empty">마일리지 기록이 없습니다.</p> : records.map((record) => (
           <article className="post" key={record.id}>
             <strong>{record.memberName} · {recordText(record)}</strong>
             {record.paperTitle && <p>논문 제목: {record.paperTitle}</p>}
@@ -643,6 +651,91 @@ function MileageAdmin({ data, saveMileage, deleteMileage }) {
       </div>
     </section>
   );
+}
+
+function AccountMergeAdmin({ data, loading, previewMerge, mergeMembers }) {
+  const members = [...data.members].sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ko'));
+  const [targetId, setTargetId] = useState('');
+  const [sourceIds, setSourceIds] = useState([]);
+  const [preview, setPreview] = useState(null);
+  const [password, setPassword] = useState('');
+  const [reason, setReason] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState('');
+  function invalidate() { setPreview(null); setConfirmed(false); setPassword(''); setError(''); }
+  return <div className="stack">
+    <section className="panel">
+      <h2><Users size={19} /> 중복 계정 통합</h2>
+      <div className="notice">대표 계정의 이름·소속·전화번호·비밀번호·권한을 유지합니다. 선택한 중복 계정은 로그인할 수 없게 되며, 적립·사용·차감 기록과 사용·비번 요청은 대표 계정으로 이전됩니다.</div>
+      <form className="form" onSubmit={async (event) => {
+        event.preventDefault(); setError('');
+        try { const result = await previewMerge({ targetId, sourceIds }); setPreview(result.preview); setConfirmed(false); setPassword(''); }
+        catch (err) { setPreview(null); setError(err.message); }
+      }}>
+        <label>유지할 대표 계정
+          <select disabled={loading} value={targetId} onChange={(event) => { setTargetId(event.target.value); setSourceIds(sourceIds.filter((value) => value !== event.target.value)); invalidate(); }}>
+            <option value="">대표 계정 선택</option>
+            {members.map((member) => <option key={member.id} value={member.id}>{member.name} · {member.affiliation} · {formatPhoneNumber(member.phone)} · {member.id}</option>)}
+          </select>
+        </label>
+        <h3>대표 계정으로 합칠 중복 계정</h3>
+        <div className="cards">
+          {members.filter((member) => member.id !== targetId).map((member) => <label className="post merge-choice" key={member.id}>
+            <input type="checkbox" disabled={loading || !targetId} checked={sourceIds.includes(member.id)} onChange={(event) => { setSourceIds(event.target.checked ? [...sourceIds, member.id] : sourceIds.filter((value) => value !== member.id)); invalidate(); }} />
+            <span><strong>{member.name}</strong> · {member.affiliation} · {formatPhoneNumber(member.phone)}<br /><small>ID: {member.id} · 잔여 {won(mileageSummary(member.id, data.mileageRecords).balance)}</small></span>
+          </label>)}
+        </div>
+        <div className="actions centered-actions"><button type="submit" disabled={loading || !targetId || !sourceIds.length}><Users size={16} /> 통합 미리보기</button></div>
+      </form>
+      {preview && <form className="form" onSubmit={async (event) => {
+        event.preventDefault(); setError('');
+        try {
+          await mergeMembers({ targetId, sourceIds, version: preview.version, password, reason, confirmed });
+          setPreview(null); setSourceIds([]); setPassword(''); setReason(''); setConfirmed(false);
+        } catch (err) { setError(err.message); setPreview(null); setPassword(''); setConfirmed(false); }
+      }}>
+        <h3>통합 전 계정별 마일리지</h3>
+        {preview.summaries.map((summary, index) => <div key={summary.memberId}>
+          <strong>{index === 0 ? '대표' : '중복'} · {summary.name}</strong> · {summary.affiliation} · {formatPhoneNumber(summary.phone)}
+          <p>적립 {won(summary.earned)} · 사용 {won(summary.used)} · 차감 {won(summary.deducted)} · 잔여 {won(summary.balance)} · {summary.count}건</p>
+        </div>)}
+        <div className="notice">통합 후: 적립 {won(preview.total.earned)} · 사용 {won(preview.total.used)} · 차감 {won(preview.total.deducted)} · 잔여 {won(preview.total.balance)} · {preview.total.count}건</div>
+        {preview.total.balance > 1200000 && <div className="notice">합산 잔액이 120만을 초과합니다. 기존 마일리지는 모두 보존되며, 추가 적립에는 기존 한도가 적용됩니다.</div>}
+        {preview.overlaps.length > 0 && <div className="alert error">서로 다른 계정에서 같은 권·호·논문 제목의 적립이 {preview.overlaps.length}종 발견되었습니다. 모든 적립을 유지합니다. 통합 이력의 중복 의심 내역을 확인해주세요.</div>}
+        <label>통합 이유<textarea maxLength={500} required value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+        <PasswordField label="현재 관리자 비밀번호" value={password} onChange={setPassword} placeholder="비밀번호 재입력" />
+        <label className="consent-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /><span>선택한 계정들이 동일인임과 합산 금액을 확인했습니다.</span></label>
+        <div className="actions centered-actions"><button className="primary" disabled={loading || !confirmed || !reason.trim() || !password} type="submit"><Users size={16} /> 계정 통합 실행</button></div>
+      </form>}
+      {error && <div className="alert error" role="alert">{error}</div>}
+    </section>
+    <section className="panel">
+      <h2><FileSpreadsheet size={19} /> 계정 통합 보관 이력</h2>
+      {(data.accountMerges || []).length === 0 ? <p className="empty">계정 통합 이력이 없습니다.</p> : <div className="cards">
+        {[...data.accountMerges].sort((a, b) => String(b.mergedAt).localeCompare(String(a.mergedAt))).map((log) => <article className="post" key={log.id}>
+          <strong>대표 계정: {log.target.name} · {log.targetId}</strong>
+          <p>통합 계정 {log.sources.length}개 · 통합 당시 잔여 {won(log.total.balance)} · 마일리지 기록 {log.total.count}건</p>
+          <p>통합 이유: {log.reason}</p><small>{formatDateTime(log.mergedAt)} · {log.mergedBy}</small>
+          <details className="history-details"><summary>통합 전 계정 정보 및 합산 검증</summary>
+            {log.summaries.map((summary) => <p key={summary.memberId}>{summary.name} · {summary.memberId} · {summary.affiliation} · {formatPhoneNumber(summary.phone)} · 적립 {won(summary.earned)} · 사용 {won(summary.used)} · 차감 {won(summary.deducted)} · 잔여 {won(summary.balance)}</p>)}
+            <p>합산: {won(log.total.earned)} − {won(log.total.used)} − {won(log.total.deducted)} = {won(log.total.balance)}</p>
+            <pre className="merge-original">{JSON.stringify({ representative: log.target, archivedAccounts: log.sources }, null, 2)}</pre>
+          </details>
+          <details className="history-details"><summary>원본 마일리지 기록 ({log.originalRecords.mileageRecords.length}건)</summary>
+            {log.originalRecords.mileageRecords.map((record) => <div key={record.id}>
+              <p><strong>{record.memberName || log.summaries.find((item) => item.memberId === record.memberId)?.name} · {recordText(record)}</strong></p>
+              <p>원본 계정: {record.memberId} · 기록 ID: {record.id}</p>
+              {record.paperTitle && <p>논문 제목: {record.paperTitle}</p>}
+              {record.note && <p>메모: {record.note}</p>}
+              <small>{formatDateTime(record.createdAt)} · {record.editorName}</small>
+            </div>)}
+          </details>
+          <details className="history-details"><summary>원본 마일리지·요청 전체 데이터 보기</summary><pre className="merge-original">{JSON.stringify(log.originalRecords, null, 2)}</pre></details>
+          {log.overlaps.length > 0 && <details className="history-details"><summary>중복 의심 적립 보기 ({log.overlaps.length}종)</summary>{log.overlaps.map((entry, index) => <p key={index}>{entry.volume}권 {entry.issue}호 · {entry.paperTitle} · {entry.count}건</p>)}</details>}
+        </article>)}
+      </div>}
+    </section>
+  </div>;
 }
 
 function MembersAdmin({ data, isAdmin, toggleSubAdmin, forceWithdraw }) {

@@ -453,6 +453,26 @@ textarea {
   border: 1.5px solid var(--line);
 }
 
+.merge-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.merge-choice input {
+  width: 18px;
+  min-height: 18px;
+  flex-shrink: 0;
+}
+
+.merge-original {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .consent-box {
   display: grid;
   gap: 12px;

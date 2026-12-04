@@ -1,6 +1,6 @@
 import { loadDatabase, transactDatabase } from '../server/database.js';
 import { fail, readSession, signSession, validSetupToken } from '../server/security.js';
-import { bootstrapAdmin, login, mutate, principal, publicAction, snapshot, throttle } from '../server/service.js';
+import { bootstrapAdmin, login, mutate, principal, previewMerge, publicAction, snapshot, throttle } from '../server/service.js';
 
 const cookieName = '__Host-smile_session';
 function cookie(token = '', maxAge = 28800) {
@@ -63,6 +63,10 @@ export function createHandler({ load = loadDatabase, transact = transactDatabase
       if (action === 'state') {
         const root = await load();
         return res.status(200).json(snapshot(root, principal(root, session, env)));
+      }
+      if (action === 'previewMerge') {
+        const root = await load();
+        return res.status(200).json({ preview: previewMerge(root, principal(root, session, env), input) });
       }
       const result = await transact((root) => mutate(root, principal(root, session, env), action, input, env));
       const { credential, ...payload } = result;

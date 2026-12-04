@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { credentialVersion, digest, fail, hashPassword, redact, verifyPassword } from './security.js';
 
-const collections = ['members', 'signupRequests', 'mileageRecords', 'pwRequests', 'usageRequests', 'withdrawals', 'deletionLogs'];
+const collections = ['members', 'signupRequests', 'mileageRecords', 'pwRequests', 'usageRequests', 'withdrawals', 'deletionLogs', 'accountMerges'];
 const passwordRule = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d]{8}$/;
 const now = () => new Date().toISOString();
 const id = (prefix) => `${prefix}_${randomUUID()}`;
@@ -51,10 +51,11 @@ export function snapshot(root, actor) {
   if (!canManage(actor)) {
     data.members = data.members.filter((item) => item.id === actor.id);
     for (const key of ['mileageRecords', 'usageRequests', 'pwRequests']) data[key] = data[key].filter((item) => item.memberId === actor.id);
-    for (const key of ['signupRequests', 'withdrawals', 'deletionLogs']) data[key] = [];
+    for (const key of ['signupRequests', 'withdrawals', 'deletionLogs', 'accountMerges']) data[key] = [];
   } else if (!isAdmin(actor)) {
     data.signupRequests = [];
     data.withdrawals = [];
+    data.accountMerges = [];
   }
   const { credential, ...user } = actor;
   return redact({ data, user, isAdmin: isAdmin(actor) });
@@ -97,6 +98,45 @@ function editorFields(actor) { return { editorId: actor.id, editorName: actor.na
 function amount(value, minimum = 1) { const result = Number(value); if (!Number.isSafeInteger(result) || result < minimum || result > 1200000) fail(400, '마일리지 금액을 확인해주세요.'); return result; }
 function passwordConfirmation(input) { const value = newPassword(input.password); if (value !== input.passwordConfirm) fail(400, '비밀번호 확인이 일치하지 않습니다.'); return value; }
 
+function mergeContext(root, actor, input) {
+  allow(isAdmin(actor));
+  if (!Array.isArray(input.sourceIds) || input.sourceIds.length < 1 || input.sourceIds.length > 50 || input.sourceIds.some((value) => typeof value !== 'string')) fail(400, '통합할 중복 계정을 선택해주세요.');
+  const sourceIds = [...new Set(input.sourceIds)];
+  if (sourceIds.includes(input.targetId)) fail(400, '대표 계정은 중복 계정에 포함할 수 없습니다.');
+  const target = find(root, 'members', input.targetId);
+  const sources = sourceIds.map((value) => find(root, 'members', value));
+  const accounts = [target, ...sources];
+  const ids = new Set(accounts.map((item) => item.id));
+  const records = Object.fromEntries(['mileageRecords', 'usageRequests', 'pwRequests', 'signupRequests'].map((key) => [key, rows(root, key).filter((item) => ids.has(item.memberId))]));
+  const summaries = accounts.map((member) => {
+    const summary = { memberId: member.id, name: member.name, affiliation: member.affiliation || '', phone: member.phone || '', earned: 0, used: 0, deducted: 0, balance: 0, count: 0 };
+    for (const record of records.mileageRecords.filter((entry) => entry.memberId === member.id)) {
+      if (!['earn', 'use', 'deduct'].includes(record.type) || !Number.isSafeInteger(Number(record.amount)) || Number(record.amount) <= 0) fail(409, '마일리지 기록에 잘못된 금액이나 구분이 있습니다. 확인 후 통합해주세요.');
+      summary[record.type === 'earn' ? 'earned' : record.type === 'use' ? 'used' : 'deducted'] += Number(record.amount);
+      summary.count++;
+    }
+    summary.balance = summary.earned - summary.used - summary.deducted;
+    return summary;
+  });
+  const total = summaries.reduce((sum, item) => ({ earned: sum.earned + item.earned, used: sum.used + item.used, deducted: sum.deducted + item.deducted, balance: sum.balance + item.balance, count: sum.count + item.count }), { earned: 0, used: 0, deducted: 0, balance: 0, count: 0 });
+  if (!Number.isSafeInteger(total.balance)) fail(409, '합산 금액을 확인해주세요.');
+  const groups = new Map();
+  for (const record of records.mileageRecords.filter((entry) => entry.type === 'earn')) {
+    const key = JSON.stringify([volume(record.volume), volume(record.issue), normalize(record.paperTitle)]);
+    const group = groups.get(key) || [];
+    group.push(record);
+    groups.set(key, group);
+  }
+  const overlaps = [...groups.values()].filter((group) => new Set(group.map((item) => item.memberId)).size > 1).map((group) => ({ volume: group[0].volume || '', issue: group[0].issue || '', paperTitle: group[0].paperTitle || '', count: group.length }));
+  const version = digest(JSON.stringify({ accounts, records }));
+  return { target, sources, records, summaries, total, overlaps, version };
+}
+
+export function previewMerge(root, actor, input) {
+  const { summaries, total, overlaps, version } = mergeContext(root, actor, input);
+  return { summaries, total, overlaps, version };
+}
+
 export function publicAction(root, action, input) {
   if (action === 'register') {
     const name = required(input.name, 100), affiliation = required(input.affiliation, 200), number = phone(input.phone);
@@ -126,6 +166,28 @@ export function bootstrapAdmin(root, input, env = process.env) {
 
 export function mutate(root, actor, action, input, env = process.env) {
   switch (action) {
+    case 'mergeMembers': {
+      const context = mergeContext(root, actor, input);
+      if (!verifyPassword(text(input.password, 128), actor.credential)) fail(400, '현재 관리자 비밀번호가 일치하지 않습니다.');
+      const reason = required(input.reason);
+      if (input.confirmed !== true) fail(400, '선택한 계정들이 동일인인지 확인해주세요.');
+      if (input.version !== context.version) fail(409, '계정이나 기록이 변경되었습니다. 미리보기를 다시 확인해주세요.');
+      const { target, sources, records, summaries, total, overlaps } = context;
+      const mergeId = id('merge'), mergedAt = now();
+      // Snapshot and all relationship changes are committed by the same database transaction.
+      put(root, 'accountMerges', { id: mergeId, targetId: target.id, target: redact(target), sources: redact(sources), originalRecords: redact(records), summaries, total, overlaps, reason, mergedAt, mergedBy: actor.name, mergedById: actor.id });
+      const sourceIds = new Set(sources.map((member) => member.id));
+      for (const [collection, items] of Object.entries(records)) {
+        for (const item of items.filter((entry) => sourceIds.has(entry.memberId))) {
+          const updated = { ...item, memberId: target.id, originalMemberId: item.originalMemberId || item.memberId, lastAccountMergeId: mergeId };
+          if (collection === 'pwRequests') { updated.name = target.name; updated.phone = target.phone; }
+          else if (collection !== 'signupRequests') Object.assign(updated, memberFields(target));
+          put(root, collection, updated);
+        }
+      }
+      for (const member of sources) remove(root, 'members', member);
+      break;
+    }
     case 'approveSignup': {
       allow(isAdmin(actor));
       const request = find(root, 'signupRequests', input.id);
